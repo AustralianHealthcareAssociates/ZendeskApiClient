@@ -284,6 +284,11 @@ namespace ZendeskApi.Client.Resources
             TicketUpdateRequest ticket,
             CancellationToken cancellationToken = default(CancellationToken))
         {
+            if (ticket.EmailCcs != null)
+            {
+                await RemoveEmailCcsNotIncludedInUpdateRequestAsync(ticket.Id, ticket.EmailCcs, cancellationToken);
+            }
+
             return await UpdateWithNotFoundCheckAsync<TicketResponse, TicketRequest<TicketUpdateRequest>>(
                 $"{ResourceUri}/{ticket.Id}",
                 new TicketRequest<TicketUpdateRequest>(ticket),
@@ -313,6 +318,30 @@ namespace ZendeskApi.Client.Resources
                 new TicketRequest<TicketTagListsUpdateRequest>(tickets),
                 "updating-tag-lists",
                 cancellationToken: cancellationToken);
+        }
+
+        private async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync(long ticketId, IEnumerable<EmailCcs> emailCcs,
+            CancellationToken cancellationToken)
+        {
+            var existingCcs = await GetUserCcsAsync(ticketId, cancellationToken);
+            if (existingCcs?.Users != null)
+            {
+                foreach (var existingCc in existingCcs.Users)
+                {
+                    var isIncluded = emailCcs.Any(incomingCc =>
+                        (!string.IsNullOrEmpty(incomingCc.UserId) && incomingCc.UserId == existingCc.UserId) ||
+                        (!string.IsNullOrEmpty(incomingCc.UserEmail) &&
+                         string.Equals(incomingCc.UserEmail, existingCc.UserEmail, StringComparison.OrdinalIgnoreCase)));
+                    if (!isIncluded)
+                    {
+                        await UpdateAsync<TicketResponse, object>(
+                            $"{ResourceUri}/{ticketId}",
+                            new { ticket = new { email_ccs = new[] { new { user_id = existingCc.UserId, action = "delete" } } } },
+                            "update-ticket",
+                            cancellationToken: cancellationToken);
+                    }
+                }
+            }
         }
         #endregion
 
