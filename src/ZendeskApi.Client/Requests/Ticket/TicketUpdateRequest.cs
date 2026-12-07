@@ -77,6 +77,9 @@ namespace ZendeskApi.Client.Requests
         [JsonProperty("email_ccs")]
         public IList<EmailCcs> EmailCcs { get; set; }
 
+        [JsonIgnore]
+        public bool ReconcileEmailCcs { get; set; }
+
         /// <summary>
         /// Allowed values are <c>problem</c>, <c>incident</c>, <c>question</c>, or <c>task</c>
         /// </summary>

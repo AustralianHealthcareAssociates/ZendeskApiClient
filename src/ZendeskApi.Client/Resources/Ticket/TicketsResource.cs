@@ -284,6 +284,11 @@ namespace ZendeskApi.Client.Resources
             TicketUpdateRequest ticket,
             CancellationToken cancellationToken = default(CancellationToken))
         {
+            if (ticket.ReconcileEmailCcs && ticket.EmailCcs != null)
+            {
+                await ReconcileEmailCcsAsync(ticket, cancellationToken);
+            }
+
             return await UpdateWithNotFoundCheckAsync<TicketResponse, TicketRequest<TicketUpdateRequest>>(
                 $"{ResourceUri}/{ticket.Id}",
                 new TicketRequest<TicketUpdateRequest>(ticket),
@@ -313,6 +318,35 @@ namespace ZendeskApi.Client.Resources
                 new TicketRequest<TicketTagListsUpdateRequest>(tickets),
                 "updating-tag-lists",
                 cancellationToken: cancellationToken);
+        }
+
+        private async Task ReconcileEmailCcsAsync(TicketUpdateRequest ticket,
+            CancellationToken cancellationToken)
+        {
+            var existingCcs = await GetUserCcsAsync(ticket.Id, cancellationToken);
+            if (existingCcs?.Users != null)
+            {
+                var reconciledCcs = ticket.EmailCcs.ToList();
+
+                foreach (var existingCc in existingCcs.Users)
+                {
+                    var incomingCc = ticket.EmailCcs.FirstOrDefault(cc =>
+                        (!string.IsNullOrEmpty(cc.UserId) && cc.UserId == existingCc.UserId) ||
+                        (!string.IsNullOrEmpty(cc.UserEmail) &&
+                         string.Equals(cc.UserEmail, existingCc.UserEmail, StringComparison.OrdinalIgnoreCase)));
+
+                    if (incomingCc == null)
+                    {
+                        reconciledCcs.Add(new EmailCcs
+                        {
+                            UserId = existingCc.UserId,
+                            Action = UserEmailAction.Delete
+                        });
+                    }
+                }
+
+                ticket.EmailCcs = reconciledCcs;
+            }
         }
         #endregion
 
