@@ -284,9 +284,9 @@ namespace ZendeskApi.Client.Resources
             TicketUpdateRequest ticket,
             CancellationToken cancellationToken = default(CancellationToken))
         {
-            if (ticket.EmailCcs != null)
+            if (ticket.ReconcileEmailCcs && ticket.EmailCcs != null)
             {
-                await RemoveEmailCcsNotIncludedInUpdateRequestAsync(ticket.Id, ticket.EmailCcs, cancellationToken);
+                await ReconcileEmailCcsAsync(ticket, cancellationToken);
             }
 
             return await UpdateWithNotFoundCheckAsync<TicketResponse, TicketRequest<TicketUpdateRequest>>(
@@ -320,27 +320,32 @@ namespace ZendeskApi.Client.Resources
                 cancellationToken: cancellationToken);
         }
 
-        private async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync(long ticketId, IEnumerable<EmailCcs> emailCcs,
+        private async Task ReconcileEmailCcsAsync(TicketUpdateRequest ticket,
             CancellationToken cancellationToken)
         {
-            var existingCcs = await GetUserCcsAsync(ticketId, cancellationToken);
+            var existingCcs = await GetUserCcsAsync(ticket.Id, cancellationToken);
             if (existingCcs?.Users != null)
             {
+                var reconciledCcs = ticket.EmailCcs.ToList();
+
                 foreach (var existingCc in existingCcs.Users)
                 {
-                    var isIncluded = emailCcs.Any(incomingCc =>
-                        (!string.IsNullOrEmpty(incomingCc.UserId) && incomingCc.UserId == existingCc.UserId) ||
-                        (!string.IsNullOrEmpty(incomingCc.UserEmail) &&
-                         string.Equals(incomingCc.UserEmail, existingCc.UserEmail, StringComparison.OrdinalIgnoreCase)));
-                    if (!isIncluded)
+                    var incomingCc = ticket.EmailCcs.FirstOrDefault(cc =>
+                        (!string.IsNullOrEmpty(cc.UserId) && cc.UserId == existingCc.UserId) ||
+                        (!string.IsNullOrEmpty(cc.UserEmail) &&
+                         string.Equals(cc.UserEmail, existingCc.UserEmail, StringComparison.OrdinalIgnoreCase)));
+
+                    if (incomingCc == null)
                     {
-                        await UpdateAsync<TicketResponse, object>(
-                            $"{ResourceUri}/{ticketId}",
-                            new { ticket = new { email_ccs = new[] { new { user_id = existingCc.UserId, action = "delete" } } } },
-                            "update-ticket",
-                            cancellationToken: cancellationToken);
+                        reconciledCcs.Add(new EmailCcs
+                        {
+                            UserId = existingCc.UserId,
+                            Action = UserEmailAction.Delete
+                        });
                     }
                 }
+
+                ticket.EmailCcs = reconciledCcs;
             }
         }
         #endregion

@@ -2,7 +2,6 @@ using System;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -631,18 +630,23 @@ namespace ZendeskApi.Client.Tests.Resources
         }
 
         [Fact]
-        public async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync_WhenCcsAreMissing_ShouldDeleteOnlyMissingCcs()
+        public async Task UpdateAsync_WhenReconcileEmailCcsIsTrue_ShouldIncludeMissingCcsAsDeletesInOneUpdate()
         {
             var apiClient = new RecordingZendeskApiClient("{\"users\":[{\"id\":\"100\",\"email\":\"id@example.com\"},{\"id\":\"200\",\"email\":\"keep@example.com\"},{\"id\":\"300\",\"email\":\"remove@example.com\"}]}");
             var resource = new TicketsResource(apiClient, NullLogger.Instance);
 
-            var incomingCcs = new[]
+            await resource.UpdateAsync(new TicketUpdateRequest(42)
             {
-                new EmailCcs { UserId = "100" },
-                new EmailCcs { UserEmail = "KEEP@EXAMPLE.COM" }
-            };
-
-            await InvokeRemoveEmailCcsAsync(resource, 42, incomingCcs);
+                ReconcileEmailCcs = true,
+                EmailCcs = new[]
+                {
+                    new EmailCcs { UserId = "100", Action = UserEmailAction.Put },
+                    new EmailCcs { UserEmail = "KEEP@EXAMPLE.COM", Action = UserEmailAction.Put }
+                },
+                Subject = "Updated subject",
+                SafeUpdate = true,
+                UpatedStamp = new DateTime(2026, 12, 7)
+            });
 
             var puts = apiClient.Requests.Where(request => request.Method == HttpMethod.Put).ToList();
 
@@ -650,28 +654,45 @@ namespace ZendeskApi.Client.Tests.Resources
             Assert.Equal("api/v2/tickets/42", puts[0].Uri);
             Assert.Contains("\"user_id\":\"300\"", puts[0].Body);
             Assert.Contains("\"action\":\"delete\"", puts[0].Body);
+            Assert.Contains("\"subject\":\"Updated subject\"", puts[0].Body);
+            Assert.Contains("\"safe_update\":true", puts[0].Body);
+            Assert.Contains("\"updated_stamp\"", puts[0].Body);
         }
 
         [Fact]
-        public async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync_WhenNoExistingCcs_ShouldNotSendUpdates()
+        public async Task UpdateAsync_WhenEmailCcsHasDeleteAction_ShouldPreserveActionBasedUpdateWithoutCleanup()
+        {
+            var apiClient = new RecordingZendeskApiClient("{}");
+            var resource = new TicketsResource(apiClient, NullLogger.Instance);
+
+            await resource.UpdateAsync(new TicketUpdateRequest(42)
+            {
+                EmailCcs = new[]
+                {
+                    new EmailCcs { UserId = "100", Action = UserEmailAction.Delete }
+                }
+            });
+
+            Assert.DoesNotContain(apiClient.Requests, request => request.Method == HttpMethod.Get);
+            var put = Assert.Single(apiClient.Requests, request => request.Method == HttpMethod.Put);
+            Assert.Contains("\"user_id\":\"100\"", put.Body);
+            Assert.Contains("\"action\":\"delete\"", put.Body);
+        }
+
+        [Fact]
+        public async Task UpdateAsync_WhenNoExistingCcs_ShouldNotAddDeletes()
         {
             var apiClient = new RecordingZendeskApiClient("{\"users\":[]}");
             var resource = new TicketsResource(apiClient, NullLogger.Instance);
 
-            await InvokeRemoveEmailCcsAsync(resource, 42, new[] { new EmailCcs { UserId = "100" } });
+            await resource.UpdateAsync(new TicketUpdateRequest(42)
+            {
+                ReconcileEmailCcs = true,
+                EmailCcs = new[] { new EmailCcs { UserId = "100", Action = UserEmailAction.Put } }
+            });
 
-            Assert.DoesNotContain(apiClient.Requests, request => request.Method == HttpMethod.Put);
-        }
-
-        [Fact]
-        public async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync_WhenExistingCcsAreNull_ShouldNotSendUpdates()
-        {
-            var apiClient = new RecordingZendeskApiClient("{\"users\":null}");
-            var resource = new TicketsResource(apiClient, NullLogger.Instance);
-
-            await InvokeRemoveEmailCcsAsync(resource, 42, new[] { new EmailCcs { UserId = "100" } });
-
-            Assert.DoesNotContain(apiClient.Requests, request => request.Method == HttpMethod.Put);
+            var put = Assert.Single(apiClient.Requests, request => request.Method == HttpMethod.Put);
+            Assert.DoesNotContain("\"action\":\"delete\"", put.Body);
         }
 
         [Fact]
@@ -734,24 +755,6 @@ namespace ZendeskApi.Client.Tests.Resources
             var doTicketsStillExistResult = await _resource.GetAsync(ticketIds);
 
             Assert.Empty(doTicketsStillExistResult);
-        }
-
-        private static async Task InvokeRemoveEmailCcsAsync(
-            TicketsResource resource,
-            long ticketId,
-            IEnumerable<EmailCcs> emailCcs)
-        {
-            var method = typeof(TicketsResource).GetMethod(
-                "RemoveEmailCcsNotIncludedInUpdateRequestAsync",
-                BindingFlags.Instance | BindingFlags.NonPublic);
-
-            Assert.NotNull(method);
-
-            var task = (Task)method.Invoke(
-                resource,
-                new object[] { ticketId, emailCcs, CancellationToken.None });
-
-            await task;
         }
 
         private async Task<Ticket[]> CreateTickets(int numberOfTicketsToCreate)
