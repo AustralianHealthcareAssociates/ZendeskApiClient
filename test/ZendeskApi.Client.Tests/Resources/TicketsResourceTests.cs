@@ -1,5 +1,10 @@
 using System;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Reflection;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json;
@@ -644,6 +649,50 @@ namespace ZendeskApi.Client.Tests.Resources
         }
 
         [Fact]
+        public async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync_WhenCcsAreMissing_ShouldDeleteOnlyMissingCcs()
+        {
+            var apiClient = new RecordingZendeskApiClient("{\"users\":[{\"id\":\"100\",\"email\":\"id@example.com\"},{\"id\":\"200\",\"email\":\"keep@example.com\"},{\"id\":\"300\",\"email\":\"remove@example.com\"}]}");
+            var resource = new TicketsResource(apiClient, NullLogger.Instance);
+
+            var incomingCcs = new[]
+            {
+                new EmailCcs { UserId = "100" },
+                new EmailCcs { UserEmail = "KEEP@EXAMPLE.COM" }
+            };
+
+            await InvokeRemoveEmailCcsAsync(resource, 42, incomingCcs);
+
+            var puts = apiClient.Requests.Where(request => request.Method == HttpMethod.Put).ToList();
+
+            Assert.Single(puts);
+            Assert.Equal("api/v2/tickets/42", puts[0].Uri);
+            Assert.Contains("\"user_id\":\"300\"", puts[0].Body);
+            Assert.Contains("\"action\":\"delete\"", puts[0].Body);
+        }
+
+        [Fact]
+        public async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync_WhenNoExistingCcs_ShouldNotSendUpdates()
+        {
+            var apiClient = new RecordingZendeskApiClient("{\"users\":[]}");
+            var resource = new TicketsResource(apiClient, NullLogger.Instance);
+
+            await InvokeRemoveEmailCcsAsync(resource, 42, new[] { new EmailCcs { UserId = "100" } });
+
+            Assert.DoesNotContain(apiClient.Requests, request => request.Method == HttpMethod.Put);
+        }
+
+        [Fact]
+        public async Task RemoveEmailCcsNotIncludedInUpdateRequestAsync_WhenExistingCcsAreNull_ShouldNotSendUpdates()
+        {
+            var apiClient = new RecordingZendeskApiClient("{\"users\":null}");
+            var resource = new TicketsResource(apiClient, NullLogger.Instance);
+
+            await InvokeRemoveEmailCcsAsync(resource, 42, new[] { new EmailCcs { UserId = "100" } });
+
+            Assert.DoesNotContain(apiClient.Requests, request => request.Method == HttpMethod.Put);
+        }
+
+        [Fact]
         public async Task UpdateAsync_WhenManyAndUnexpectedHttpCode_ShouldThrow()
         {
             await Assert.ThrowsAsync<ZendeskRequestException>(async () =>
@@ -705,6 +754,24 @@ namespace ZendeskApi.Client.Tests.Resources
             Assert.Empty(doTicketsStillExistResult);
         }
 
+        private static async Task InvokeRemoveEmailCcsAsync(
+            TicketsResource resource,
+            long ticketId,
+            IEnumerable<EmailCcs> emailCcs)
+        {
+            var method = typeof(TicketsResource).GetMethod(
+                "RemoveEmailCcsNotIncludedInUpdateRequestAsync",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+
+            Assert.NotNull(method);
+
+            var task = (Task)method.Invoke(
+                resource,
+                new object[] { ticketId, emailCcs, CancellationToken.None });
+
+            await task;
+        }
+
         private async Task<Ticket[]> CreateTickets(int numberOfTicketsToCreate)
         {
             var tickets = new List<TicketCreateRequest>();
@@ -738,6 +805,81 @@ namespace ZendeskApi.Client.Tests.Resources
             }
 
             return createdTickets.ToArray();
+        }
+
+        private sealed class RecordingZendeskApiClient : IZendeskApiClient
+        {
+            private readonly string _emailCcsJson;
+
+            public RecordingZendeskApiClient(string emailCcsJson)
+            {
+                _emailCcsJson = emailCcsJson;
+            }
+
+            public IList<RecordedRequest> Requests { get; } = new List<RecordedRequest>();
+
+            public HttpClient CreateClient(string resource = null)
+            {
+                return new HttpClient(new RecordingHandler(Requests, _emailCcsJson))
+                {
+                    BaseAddress = new Uri("https://example.com/")
+                };
+            }
+
+            public HttpClient CreateServiceStatusClient()
+            {
+                throw new NotImplementedException();
+            }
+        }
+
+        private sealed class RecordingHandler : HttpMessageHandler
+        {
+            private readonly IList<RecordedRequest> _requests;
+            private readonly string _emailCcsJson;
+
+            public RecordingHandler(IList<RecordedRequest> requests, string emailCcsJson)
+            {
+                _requests = requests;
+                _emailCcsJson = emailCcsJson;
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request,
+                CancellationToken cancellationToken)
+            {
+                var body = request.Content == null
+                    ? null
+                    : await request.Content.ReadAsStringAsync(cancellationToken);
+
+                _requests.Add(new RecordedRequest(request.Method, request.RequestUri.PathAndQuery.TrimStart('/'), body));
+
+                if (request.Method == HttpMethod.Get)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(_emailCcsJson, Encoding.UTF8, "application/json")
+                    };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{}", Encoding.UTF8, "application/json")
+                };
+            }
+        }
+
+        private sealed class RecordedRequest
+        {
+            public RecordedRequest(HttpMethod method, string uri, string body)
+            {
+                Method = method;
+                Uri = uri;
+                Body = body;
+            }
+
+            public HttpMethod Method { get; }
+            public string Uri { get; }
+            public string Body { get; }
         }
 
         public void Dispose()
